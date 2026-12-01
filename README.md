@@ -1,6 +1,6 @@
 # DeepSomatic
 
-[![release](https://img.shields.io/badge/release-v1.10.0-green?logo=github)](https://github.com/google/deepvariant/releases)
+[![release](https://img.shields.io/badge/release-v1.11.0-green?logo=github)](https://github.com/google/deepvariant/releases)
 [![announcements](https://img.shields.io/badge/announcements-blue)](https://groups.google.com/d/forum/deepvariant-announcements)
 [![blog](https://img.shields.io/badge/blog-orange)](https://goo.gl/deepvariant)
 
@@ -21,19 +21,19 @@ end-to-end testing and feature development of DeepVariant.
 
 Here are the scripts that describe the core components of DeepSomatic:
 
-*   [run_deepsomatic](https://github.com/google/deepvariant/blob/r1.10/scripts/run_deepsomatic.py):
+*   [run_deepsomatic](https://github.com/google/deepvariant/blob/r1.11/scripts/run_deepsomatic.py):
     The DeepSomatic runner script.
 
-*   [make_examples_somatic](https://github.com/google/deepvariant/blob/r1.10/deepvariant/make_examples_somatic.py):
+*   [make_examples_somatic](https://github.com/google/deepvariant/blob/r1.11/deepvariant/make_examples_somatic.py):
     The `make_examples` step for DeepSomatic.
 
-*   [call_variants](https://github.com/google/deepvariant/blob/r1.10/deepvariant/call_variants.py):
+*   [call_variants](https://github.com/google/deepvariant/blob/r1.11/deepvariant/call_variants.py):
     Inference script that generates the variant calls.
 
-*   [postprocess_variants](https://github.com/google/deepvariant/blob/r1.10/deepvariant/postprocess_variants.py):
+*   [postprocess_variants](https://github.com/google/deepvariant/blob/r1.11/deepvariant/postprocess_variants.py):
     Updated with `process_somatic` option to process somatic variants.
 
-*   [dockerfile](https://github.com/google/deepvariant/blob/r1.10/Dockerfile.deepsomatic):
+*   [dockerfile](https://github.com/google/deepvariant/blob/r1.11/Dockerfile.deepsomatic):
     The Dockerfile for DeepSomatic.
 
 Integrating DeepSomatic within DeepVariant helps to maintain
@@ -62,6 +62,9 @@ The following case studies show example runs for supported technologies:
 *   Illumina WGS tumor-only
     [case study](docs/deepsomatic-case-study-wgs-tumor-only.md).
 
+*   Illumina WES tumor-only
+    [case study](docs/deepsomatic-case-study-wes-tumor-only.md).
+
 *   PacBio tumor-only
     [case study](docs/deepsomatic-case-study-pacbio-tumor-only.md).
 
@@ -79,6 +82,34 @@ If you use DeepSomatic in your work, please cite:
 
 [DeepSomatic: Accurate somatic small variant discovery for multiple sequencing technologies]( https://doi.org/10.1101/2024.08.16.608331)
 
+### Panel of Normals dataset attributions
+
+The bundled GRCh38 tumor-only Panel of Normals
+(`PON_gnomad_1000g_CoLoRSdb.GRCh38.vcf.gz`) incorporates population allele
+frequencies and clinical exclusions from the following open datasets (also
+recorded in the VCF header):
+
+*   **gnomAD v4.1 Genomes**: Chen et al., *Nature* 2024
+    ([doi:10.1038/s41586-023-06045-0](https://doi.org/10.1038/s41586-023-06045-0);
+    https://gnomad.broadinstitute.org; CC0 Public Domain Dedication; `PASS` SNVs
+    at `AF >= 1e-5` and indels at `AF >= 1e-3`).
+*   **CoLoRSdb v1.1.0**: Consortium of Long Read Sequencing
+    ([doi:10.5281/zenodo.11582689](https://doi.org/10.5281/zenodo.11582689);
+    https://colorsdb.org; CC-BY 4.0; modified from the original release by
+    filtering to `AF >= 0.001`, normalizing multi-allelic rows to biallelic
+    records, and excluding ClinVar clinical alleles).
+*   **1000 Genomes Project v3 NYGC 30x**: Byrska-Bishop et al., *Cell* 2022
+    ([doi:10.1016/j.cell.2022.08.004](https://doi.org/10.1016/j.cell.2022.08.004));
+    DeepVariant+GLnexus callset by N.-C. Chen et al., *BMC Bioinformatics* 2023
+    ([doi:10.1186/s12859-023-05294-0](https://doi.org/10.1186/s12859-023-05294-0);
+    IGSR open access; SNVs and indels at `AF >= 1e-3`).
+*   **NCBI ClinVar** (exclusion list): Landrum et al., *Nucleic Acids Res.* 2018
+    (PMID 29165669; https://www.ncbi.nlm.nih.gov/clinvar/; US federal public
+    domain). Somatic, oncogenic, and pathogenic ClinVar alleles are excluded so
+    recurrent cancer hotspots are not masked. ClinVar data and this Panel of
+    Normals are for research use only and are not intended for direct diagnostic
+    use or medical decision-making.
+
 ## How to run DeepSomatic
 
 ```bash
@@ -87,7 +118,7 @@ sudo docker run \
 -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
 google/deepsomatic:"${BIN_VERSION}" \
 run_deepsomatic \
---model_type=WGS \ ** Can be WGS,WES,PACBIO,ONT,FFPE_WGS,FFPE_WES,WGS_TUMOR_ONLY,PACBIO_TUMOR_ONLY,ONT_TUMOR_ONLY **
+--model_type=WGS \ ** Can be WGS,WES,PACBIO,ONT,FFPE_WGS,FFPE_WES,WGS_TUMOR_ONLY,WES_TUMOR_ONLY,PACBIO_TUMOR_ONLY,ONT_TUMOR_ONLY,FFPE_WGS_TUMOR_ONLY,FFPE_WES_TUMOR_ONLY **
 --ref=${INPUT_DIR}/REF.fasta \ **Path to reference fasta file.
 --reads_normal=${INPUT_DIR}/normal.bam \ **Path to normal bam file.
 --reads_tumor=${INPUT_DIR}/tumor.bam \ * Path to tumor bam file.
@@ -100,12 +131,13 @@ run_deepsomatic \
 --intermediate_results_dir ${OUTPUT_DIR}/intermediate_results_dir \
 --regions=chr1 \ **Region of the genome, if not provided then runs on whole genome
 --use_default_pon_filtering=false \ **Set to true for default PON filtering for tumor-only variant calling**
+--pon_min_af=0.0001 \ **Minimum INFO/AF in the PON VCF required to filter a tumor-only call (default 0.0001)**
 --dry_run=false **Default is false. If set to true, commands will be printed out but not executed.
 ```
 
 Please follow the [Quick Start](docs/deepsomatic-quick-start.md) for more
-details on different setups like Docker and Singuarity. available for
-DeepSomatic
+details on different setups like Docker and Singularity available for
+DeepSomatic.
 
 ### Example output
 
@@ -116,8 +148,9 @@ somatic variants. The description of the filters can be found in the header:
 ##FILTER=<ID=PASS,Description="All filters passed">
 ##FILTER=<ID=RefCall,Description="Genotyping model thinks this site is reference.">
 ##FILTER=<ID=LowQual,Description="Confidence in this variant being real is below calling threshold.">
-##FILTER=<ID=NoCall,Description="Site has depth=0 resulting in no call.">
+##FILTER=<ID=NoCall,Description="Site has insufficient depth or low confidence resulting in no call.">
 ##FILTER=<ID=GERMLINE,Description="Non somatic variants">
+##FILTER=<ID=PON,Description="Filtered by Panel of Normals (PON)">
 ```
 
 For example, the variants reported below:

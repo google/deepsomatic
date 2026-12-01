@@ -1,34 +1,37 @@
 # DeepSomatic PacBio tumor-only case study
 
 In this case study, we show an example of running DeepSomatic on PacBio
-tumor-only data. We use HCC1395 as an example for this case study.
+tumor-only data. We use the Genome in a Bottle (GIAB) `HG008` tumor-normal cell
+line as an example.
 
 ## Data details
 
-For this case-study, we use HCC1395 as an example. We run the analysis on `chr1`
-that we hold out during training.
+`HG008` is a pancreatic ductal adenocarcinoma cell line with a matched normal
+from the same donor, distributed by the GIAB consortium. We use the tumor reads
+(PacBio HiFi (Revio)) and the reference genome published on the
+[GIAB FTP site](https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data_somatic/HG008/),
+and evaluate against the NIST `HG008-T` somatic small variant draft benchmark
+`v0.4`. We run the analysis on `chr1`, which is held out during training.
 
 Please see the [metrics page](metrics.md) for details on runtime and data.
-
-## Allele frequency channel
-
-For accurate tumor-only calling, we use the allele-frequency channel that uses
-1000 genomes variant calls using DeepVariant to filter out germline variants
-during inference. Currently, the default VCF is set to variant calls against
-GRCh38 reference. If you want to customize this to your VCF then please do
-so by using `--population_vcfs` parameter.
 
 ## Prepare environment
 
 ### Tools
 
 [Docker](https://docs.docker.com/get-docker/) will be used to run DeepSomatic
-and [hap.py](https://github.com/illumina/hap.py),
+and [Aardvark](https://github.com/PacificBiosciences/aardvark).
+[samtools](http://www.htslib.org/) (built with HTTPS support) is used to
+download only `chr1` of the reads and reference. On Ubuntu 22.04 `apt`
+installs of `samtools`, set
+`export HTS_PATH=/usr/lib/x86_64-linux-gnu/htslib` (or install `samtools`
+via conda/bioconda) if HTTPS streaming fails with `Protocol not supported`.
 
 ### Download input data
 
-We will be using GRCh38 for this case study.
-
+We will be using the GRCh38 GIABv3 reference for this case study. The full
+`HG008` BAM file is large (95 GB), so by default we stream only `chr1` from
+the GIAB FTP site.
 
 ```bash
 BASE="${HOME}/deepsomatic-pacbio-tumor-only-case-study"
@@ -40,35 +43,56 @@ OUTPUT_DIR="${BASE}/output"
 ## Create local directory structure
 mkdir -p "${INPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
-mkdir -p "${OUTPUT_DIR}/sompy_output"
+mkdir -p "${OUTPUT_DIR}/aardvark_output"
 
-# Download bam files to input directory
-HTTPDIR=https://storage.googleapis.com/deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies
-# Download the reference files
-curl ${HTTPDIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna > ${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna
-curl ${HTTPDIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna.fai > ${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna.fai
+GIAB_FTP=https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab
+HG008_FTP=${GIAB_FTP}/data_somatic/HG008/Liss_lab
 
-# Download the bam file
-curl ${HTTPDIR}/HCC1395_pacbio.tumor.chr1.bam > ${INPUT_DIR}/HCC1395_pacbio.tumor.chr1.bam
-curl ${HTTPDIR}/HCC1395_pacbio.tumor.chr1.bam.bai > ${INPUT_DIR}/HCC1395_pacbio.tumor.chr1.bam.bai
+# samtools saves a copy of each remote index in the current
+# directory, so run the downloads from a scratch directory.
+mkdir -p "${BASE}/remote_index" && cd "${BASE}/remote_index"
 
-# Download truth VCF
-DATA_HTTP_DIR=https://storage.googleapis.com/deepvariant/deepsomatic-case-studies/SEQC2-S1395-truth
-wget -P ${INPUT_DIR} "${DATA_HTTP_DIR}"/High-Confidence_Regions_v1.2.bed
-wget -P ${INPUT_DIR} "${DATA_HTTP_DIR}"/high-confidence_sINDEL_sSNV_in_HC_regions_v1.2.1.merged.vcf.gz
-wget -P ${INPUT_DIR} "${DATA_HTTP_DIR}"/high-confidence_sINDEL_sSNV_in_HC_regions_v1.2.1.merged.vcf.gz.tbi
+# Download chr1 of the reference
+samtools faidx ${GIAB_FTP}/release/references/GRCh38/GRCh38_GIABv3_no_alt_analysis_set_maskedGRC_decoys_MAP2K3_KMT2C_KCNJ18.fasta.gz \
+  chr1 > ${INPUT_DIR}/GRCh38_GIABv3.chr1.fasta
+samtools faidx ${INPUT_DIR}/GRCh38_GIABv3.chr1.fasta
+
+# Download chr1 of the tumor bam file
+samtools view -b -@ $(nproc) \
+  ${HG008_FTP}/BCM_Revio_20240313/HG008-T_PacBio-HiFi-Revio_20240313_106x_GRCh38-GIABv3.bam \
+  chr1 -o ${INPUT_DIR}/HG008-T_pacbio.chr1.bam
+samtools index -@ $(nproc) ${INPUT_DIR}/HG008-T_pacbio.chr1.bam
+cd "${BASE}" && rm -rf "${BASE}/remote_index"
+
+# Download the truth VCF and benchmark regions BED
+TRUTH_FTP=${HG008_FTP}/analysis/NIST_HG008-T_somatic-smvar_DraftBenchmark_V0.4-20261006/GRCh38
+wget -P ${INPUT_DIR} "${TRUTH_FTP}"/HG008-T_somatic_smvar_benchmark_v0.4_GRCh38_all.bed
+wget -P ${INPUT_DIR} "${TRUTH_FTP}"/HG008-T_somatic_smvar_benchmark_v0.4_GRCh38_tumorvariants.vcf.gz
+wget -P ${INPUT_DIR} "${TRUTH_FTP}"/HG008-T_somatic_smvar_benchmark_v0.4_GRCh38_tumorvariants.vcf.gz.tbi
+```
+
+Alternatively, you can download the full BAM file instead of streaming `chr1`.
+Replace the `samtools view` and `samtools index` pair above with a download of
+the BAM and its index, and point `--reads_tumor` at the downloaded file. The
+`--regions=chr1` flag below still restricts calling to `chr1`:
+
+```bash
+curl -o ${INPUT_DIR}/HG008-T_PacBio-HiFi-Revio_20240313_106x_GRCh38-GIABv3.bam \
+  ${HG008_FTP}/BCM_Revio_20240313/HG008-T_PacBio-HiFi-Revio_20240313_106x_GRCh38-GIABv3.bam
+curl -o ${INPUT_DIR}/HG008-T_PacBio-HiFi-Revio_20240313_106x_GRCh38-GIABv3.bam.bai \
+  ${HG008_FTP}/BCM_Revio_20240313/HG008-T_PacBio-HiFi-Revio_20240313_106x_GRCh38-GIABv3.bam.bai
 ```
 
 ## Running DeepSomatic with one command
 
-DeepVariant pipeline consists of 3 steps: `make_examples_somatic`, `call_variants`, and
-`postprocess_variants`. You can run DeepSomatic with one command using the
-`run_deepvariant` script.
+The DeepSomatic pipeline consists of 3 steps: `make_examples_somatic`,
+`call_variants`, and `postprocess_variants`. You can run DeepSomatic with one
+command using the `run_deepsomatic` script.
 
 ### Running on a CPU-only machine
 
 ```bash
-BIN_VERSION="1.10.0"
+BIN_VERSION="1.11.0"
 
 sudo docker pull google/deepsomatic:"${BIN_VERSION}"
 
@@ -78,51 +102,121 @@ sudo docker run \
 google/deepsomatic:"${BIN_VERSION}" \
 run_deepsomatic \
 --model_type=PACBIO_TUMOR_ONLY \
---ref=${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna \
---reads_tumor=${INPUT_DIR}/HCC1395_pacbio.tumor.chr1.bam \
---output_vcf=${OUTPUT_DIR}/HCC1395_deepsomatic_output.vcf.gz \
---sample_name_tumor="HCC1395Tumor" \
+--ref=${INPUT_DIR}/GRCh38_GIABv3.chr1.fasta \
+--reads_tumor=${INPUT_DIR}/HG008-T_pacbio.chr1.bam \
+--output_vcf=${OUTPUT_DIR}/HG008_deepsomatic_output.vcf.gz \
+--sample_name_tumor="HG008_tumor" \
 --num_shards=$(nproc) \
 --logging_dir=${OUTPUT_DIR}/logs \
 --intermediate_results_dir=${OUTPUT_DIR}/intermediate_results_dir \
 --use_default_pon_filtering=true \
+--somatic_min_prob_ratio=0.2 \
 --regions=chr1
 ```
 
-By using `--use_default_pon_filtering=true` the somatic variants will be
-filtered using the default PON vcf that contains variant calls from dbSNP,
-gnomAD and 1000 genomes. If you plan to customize post-filtering, then you
-can set this parameter to `false` and use custom filtering.
+By using `--use_default_pon_filtering=true`, candidate somatic calls are
+filtered against the bundled GRCh38 Panel of Normals (PoN) VCF
+(`PON_gnomad_1000g_CoLoRSdb.GRCh38.vcf.gz`), built from gnomAD v4.1 Genomes,
+CoLoRSdb v1.1.0, and the 1000 Genomes Project v3 NYGC 30x callset. Known
+somatic, oncogenic, and pathogenic alleles from NCBI ClinVar are excluded from
+the PoN so recurrent cancer hotspots are not masked; see the
+[dataset attributions](https://github.com/google/deepsomatic/blob/r1.11/README.md#panel-of-normals-dataset-attributions)
+in the README. This PoN is for research use only and is not intended for direct
+diagnostic use or medical decision-making.
 
-NOTE: If you want to run each of the steps separately, add `--dry_run=true`
-to the command above to figure out what flags you need in each step. Based on
-the different model types, different flags are needed in the `make_examples`
+By default, population alleles with `INFO/AF >= 0.0001` (`1e-4`) are filtered;
+pass `--pon_min_af=1e-5` to filter rarer germline SNVs down to `1e-5`,
+`--pon_min_af=1e-3` for a `0.001` threshold, or
+`--use_default_pon_filtering=false` if you run custom post-filtering.
+
+### Setting `--somatic_min_prob_ratio` for tumor purity
+
+Without a matched normal, clonal somatic variants in a high-purity tumor have
+allele fractions that look like germline variants, and by default many of them
+are labeled `GERMLINE`. `--somatic_min_prob_ratio` rebalances that decision: a
+site whose most likely class is germline is called somatic when
+`P(somatic) / (P(germline) + P(somatic))` is at least this value. Leaving the
+flag unset behaves like `0.5`, and values above `0.5` have no effect.
+
+Estimated tumor purity | Suggested `--somatic_min_prob_ratio`
+---------------------- | ------------------------------------
+80% or higher          | `0.2`
+Below 80%              | leave unset
+
+`HG008-T` is a high-purity cell line, so this case study uses `0.2`. Lower
+values recover more clonal somatic variants at the cost of more germline false
+positives. Below 80% purity, setting this flag adds false positives and lowers
+overall accuracy, so leave it unset unless purity is known to be high. This
+guidance is based on cell-line dilution experiments, so treat it as a starting
+point.
+
+NOTE: If you want to run each of the steps separately, add `--dry_run=true` to
+the command above to figure out what flags you need in each step. Based on the
+different model types, different flags are needed in the `make_examples_somatic`
 step.
 
 `--intermediate_results_dir` flag is optional. By specifying it, the
-intermediate outputs of `make_examples_somatic` and `call_variants` stages can be found in the directory.
+intermediate outputs of `make_examples_somatic` and `call_variants` stages can
+be found in the directory.
+
+## Evaluating the results with Aardvark
+
+Prepare the somatic query and truth VCFs and evaluation regions using
+`prepare_somatic_aardvark`, then run `aardvark compare`:
 
 ```bash
-sudo docker pull pkrusche/hap.py:latest
-# Run hap.py
+AARDVARK_VERSION="0.10.5--h4349ce8_0"
+sudo docker pull quay.io/biocontainers/aardvark:"${AARDVARK_VERSION}"
+
 sudo docker run \
--v ${INPUT_DIR}:${INPUT_DIR} -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
-pkrusche/hap.py:latest \
-/opt/hap.py/bin/som.py \
--N ${INPUT_DIR}/high-confidence_sINDEL_sSNV_in_HC_regions_v1.2.1.merged.vcf.gz \
-${OUTPUT_DIR}/HCC1395_deepsomatic_output.vcf.gz \
--r ${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna \
--o ${OUTPUT_DIR}/sompy_output/deepsomatic.chr1.sompy.output \
---feature-table generic \
--R ${INPUT_DIR}/High-Confidence_Regions_v1.2.bed \
--l chr1
+  -v ${INPUT_DIR}:${INPUT_DIR} \
+  -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
+  google/deepsomatic:"${BIN_VERSION}" \
+  prepare_somatic_aardvark \
+  --query_vcf=${OUTPUT_DIR}/HG008_deepsomatic_output.vcf.gz \
+  --truth_vcf=${INPUT_DIR}/HG008-T_somatic_smvar_benchmark_v0.4_GRCh38_tumorvariants.vcf.gz \
+  --truth_bed=${INPUT_DIR}/HG008-T_somatic_smvar_benchmark_v0.4_GRCh38_all.bed \
+  --ref_fai=${INPUT_DIR}/GRCh38_GIABv3.chr1.fasta.fai \
+  --regions=chr1 \
+  --threads=$(nproc) \
+  --output_dir=${OUTPUT_DIR}/aardvark_prepared
+
+sudo docker run \
+  -v ${INPUT_DIR}:${INPUT_DIR} \
+  -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
+  quay.io/biocontainers/aardvark:"${AARDVARK_VERSION}" \
+  aardvark compare \
+  --reference ${INPUT_DIR}/GRCh38_GIABv3.chr1.fasta \
+  --truth-vcf ${OUTPUT_DIR}/aardvark_prepared/truth.prepared.vcf.gz \
+  --query-vcf ${OUTPUT_DIR}/aardvark_prepared/query.prepared.vcf.gz \
+  --regions ${OUTPUT_DIR}/aardvark_prepared/eval_regions.bed \
+  --compare-label deepsomatic.chr1 \
+  --threads $(nproc) \
+  --output-dir ${OUTPUT_DIR}/aardvark_output
 ```
 
-The output:
+Event-level genotype (`GT`) precision, recall, and F1 across `Snv`, `Insertion`,
+`Deletion`, and `JointIndel` (`ALL` regions) are written to
+`${OUTPUT_DIR}/aardvark_output/summary.tsv`. `prepare_somatic_aardvark` keeps
+only `PASS` query calls, so the `filter=ALL` rows reflect `PASS` calls:
+
+```bash
+awk -F'\t' 'NR==1 || ($2=="GT" && $3=="ALL" && ($4=="PASS" || $4=="ALL"))' ${OUTPUT_DIR}/aardvark_output/summary.tsv | column -t -s $'\t'
+```
+
+> Note: Tumor-only accuracy on `HG008` is lower than on `HCC1395`. The `HG008`
+> benchmark includes many somatic indels in long homopolymers and tandem
+> repeats. Also, without a matched normal, it is harder to tell somatic variants
+> from germline variants. See the [metrics page](metrics.md) for whole-genome
+> numbers.
+
+You should see output similar to the following:
 
 ```
-      type  total.truth  total.query    tp    fp   fn  unk  ambi    recall  recall_lower  recall_upper   recall2  precision  precision_lower  precision_upper  na  ambiguous  fp.region.size   fp.rate
-0   indels          133          176    80    96   53    0     0  0.601504      0.516849      0.681794  0.601504   0.454545         0.382223         0.528349   0          0       248956422  0.385610
-1     SNVs         3440         4737  3169  1568  271    0     0  0.921221      0.911863      0.929870  0.921221   0.668989         0.655488         0.682283   0          0       248956422  6.298291
-5  records         3573         4913  3249  1664  324    0     0  0.909320      0.899573      0.918404  0.909320   0.661307         0.647981         0.674442   0          0       248956422  6.683901
+compare_label     comparison  region_label  filter  variant_type  truth_total  truth_tp  truth_fn  query_total  query_tp  query_fp  metric_recall        metric_precision     metric_f1            truth_fn_gt  query_fp_gt
+deepsomatic.chr1  GT          ALL           ALL     ALL           1265         656       609       1729         656       1073      0.5185770750988142   0.37941006362058993  0.4382097528390113   0            0
+deepsomatic.chr1  GT          ALL           ALL     Snv           686          606       80        1476         606       870       0.8833819241982507   0.4105691056910569   0.5605920444033303   0            0
+deepsomatic.chr1  GT          ALL           ALL     Insertion     362          23        339       126          23        103       0.06353591160220995  0.18253968253968253  0.09426229508196722  0            0
+deepsomatic.chr1  GT          ALL           ALL     Deletion      217          27        190       127          27        100       0.12442396313364056  0.2125984251968504   0.1569767441860465   0            0
+deepsomatic.chr1  GT          ALL           ALL     JointIndel    579          50        529       253          50        203       0.08635578583765112  0.1976284584980237   0.1201923076923077   0            0
 ```

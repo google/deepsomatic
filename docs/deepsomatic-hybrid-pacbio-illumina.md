@@ -3,7 +3,7 @@
 In this case study, we show an example of running DeepSomatic using a custom
 hybrid model that uses PacBio for tumor data and Illumina for a normal sample.
 
-This experimental model is being shared as part of the r1.10 documentation.
+This experimental model was originally shared as part of the r1.9 documentation.
 Inclusion of updated version of this model in future releases is not guaranteed.
 
 We use HCC1395 as an example for this case study.
@@ -13,15 +13,20 @@ We use HCC1395 as an example for this case study.
 For this case study, we use HCC1395 as an example and run the analysis on chr1,
 which we hold out from training.
 
+> **Note:** This case study uses a repeat-curated SEQC2 confident regions BED
+> (`High-Confidence_Regions_v1.2.curated_hp14_tr15_slop3.bed`) that masks
+> homopolymers >=14 bp and tandem repeats >=15 bp. See the
+> [metrics page](metrics.md#evaluation-methodology) for details.
+
 ## Prepare environment
 
 ### Tools
 
 [Docker](https://docs.docker.com/get-docker/) will be used to run DeepSomatic
-and [som.py](https://github.com/Illumina/hap.py/blob/master/doc/sompy.md) will
-be used to analyze the results.
+and [Aardvark](https://github.com/PacificBiosciences/aardvark) will be used to
+analyze the results.
 
-You will also need `gsutil` to download datasets.
+You will also need `gcloud storage` to download datasets.
 
 ### Download input data
 
@@ -37,24 +42,24 @@ OUTPUT_DIR="${BASE}/output"
 ## Create local directory structure
 mkdir -p "${INPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
-mkdir -p "${OUTPUT_DIR}/sompy_output"
+mkdir -p "${OUTPUT_DIR}/aardvark_output"
 
 # Download PacBio Tumor Bam
-gsutil cp gs://deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies/HCC1395.GRCh38.tumor.chr1.nygc.bam* ${INPUT_DIR}/
+gcloud storage cp gs://deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies/HCC1395.GRCh38.tumor.chr1.nygc.bam* ${INPUT_DIR}/
 
 # Download Illumina Normal WGS
-gsutil cp gs://deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies/HCC1395_wgs.normal.chr1.bam* ${INPUT_DIR}/
+gcloud storage cp gs://deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies/HCC1395_wgs.normal.chr1.bam* ${INPUT_DIR}/
 
 # Download a reference genome
-gsutil cp gs://deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna* ${INPUT_DIR}/
+gcloud storage cp gs://deepvariant/deepsomatic-case-studies/deepsomatic-chr1-case-studies/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna* ${INPUT_DIR}/
 
-# Download truth VCF
-gsutil -m cp gs://deepvariant/deepsomatic-case-studies/SEQC2-S1395-truth/High-Confidence_Regions_v1.2.bed \
+# Download truth VCF and curated confident regions BED
+gcloud storage cp gs://deepvariant/deepsomatic-case-studies/SEQC2-S1395-truth/High-Confidence_Regions_v1.2.curated_hp14_tr15_slop3.bed \
 gs://deepvariant/deepsomatic-case-studies/SEQC2-S1395-truth/high-confidence_sINDEL_sSNV_in_HC_regions_v1.2.1.merged.vcf.gz* \
-gs://deepvariant/deepsomatic-case-studies/SEQC2-S1395-truth/seqc2_hg38.exome_regions.bed ${INPUT_DIR}
+${INPUT_DIR}/
 
 # Download the model
-gsutil -m cp gs://deepvariant/models/experimental/deepsomatic_hybrid/exp_157994267/* ${INPUT_DIR}
+gcloud storage cp gs://deepvariant/models/experimental/deepsomatic_hybrid/exp_157994267/* ${INPUT_DIR}
 ```
 
 ## Running DeepSomatic with one command
@@ -65,14 +70,7 @@ command using the `run_deepsomatic` script.
 
 ### Running on a CPU-only machine
 
-First, make sure you can run Docker without sudo:
-
-```bash
-sudo usermod -a -G docker ${USER}
-newgrp docker
-```
-
-Then, run DeepSomatic with the hybrid model:
+Run DeepSomatic with the hybrid model:
 
 ```bash
 # Make sure these are set:
@@ -81,10 +79,10 @@ INPUT_DIR="${BASE}/input/data"
 OUTPUT_DIR="${BASE}/output"
 
 # Set DeepSomatic version:
-BIN_VERSION="1.10.0"
+BIN_VERSION="1.11.0"
 
-docker pull google/deepsomatic:"${BIN_VERSION}"
-docker run \
+sudo docker pull google/deepsomatic:"${BIN_VERSION}"
+sudo docker run \
   -v ${INPUT_DIR}:${INPUT_DIR} \
   -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
   google/deepsomatic:"${BIN_VERSION}" \
@@ -103,56 +101,62 @@ docker run \
     --regions=chr1
 ```
 
-NOTE: If you want to run each of the steps separately, add `--dry_run=true`
-to the command above to figure out what flags you need in each step. Based on
-the different model types, different flags are needed in the `make_examples`
+NOTE: If you want to run each of the steps separately, add `--dry_run=true` to
+the command above to figure out what flags you need in each step. Based on the
+different model types, different flags are needed in the `make_examples_somatic`
 step.
 
 `--intermediate_results_dir` flag is optional. By specifying it, the
 intermediate outputs of `make_examples_somatic` and `call_variants` stages can
 be found in the directory.
 
-To use som.py, you might encounter this error message if you pull from
-`pkrusche/hap.py:latest`.
+## Evaluating the results with Aardvark
 
-```
-Docker Image Format v1 and Docker Image manifest version 2, schema 1 support has been removed. Suggest the author of docker.io/pkrusche/hap.py:latest to upgrade the image to the OCI Format or Docker Image manifest v2, schema 2. More information at https://docs.docker.com/go/deprecated-image-specs/
-```
-
-You can get around the issue by building your own:
+Prepare the somatic query and truth VCFs and evaluation regions using
+`prepare_somatic_aardvark`, then run `aardvark compare`:
 
 ```bash
-git clone https://github.com/illumina/hap.py.git
-cd hap.py
-# Modify the Dockerfile to make sure the build works:
-sed -i -e 's/RUN pip install bx-python/RUN pip install --no-binary :all: bx-python/' Dockerfile
-docker build -t local-happy:latest .
+AARDVARK_VERSION="0.10.5--h4349ce8_0"
+sudo docker pull quay.io/biocontainers/aardvark:"${AARDVARK_VERSION}"
+
+sudo docker run \
+  -v ${INPUT_DIR}:${INPUT_DIR} \
+  -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
+  google/deepsomatic:"${BIN_VERSION}" \
+  prepare_somatic_aardvark \
+    --query_vcf=${OUTPUT_DIR}/HCC1395_ds_hybrid_output.vcf.gz \
+    --truth_vcf=${INPUT_DIR}/high-confidence_sINDEL_sSNV_in_HC_regions_v1.2.1.merged.vcf.gz \
+    --truth_bed=${INPUT_DIR}/High-Confidence_Regions_v1.2.curated_hp14_tr15_slop3.bed \
+    --ref_fai=${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna.fai \
+    --regions=chr1 \
+    --threads=$(nproc) \
+    --output_dir=${OUTPUT_DIR}/aardvark_prepared
+
+sudo docker run \
+  -v ${INPUT_DIR}:${INPUT_DIR} \
+  -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
+  quay.io/biocontainers/aardvark:"${AARDVARK_VERSION}" \
+  aardvark compare \
+    --reference ${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna \
+    --truth-vcf ${OUTPUT_DIR}/aardvark_prepared/truth.prepared.vcf.gz \
+    --query-vcf ${OUTPUT_DIR}/aardvark_prepared/query.prepared.vcf.gz \
+    --regions ${OUTPUT_DIR}/aardvark_prepared/eval_regions.bed \
+    --compare-label deepsomatic.chr1 \
+    --threads $(nproc) \
+    --output-dir ${OUTPUT_DIR}/aardvark_output
+
+awk -F'\t' 'NR==1 || ($2=="GT" && $3=="ALL" && ($4=="PASS" || $4=="ALL"))' ${OUTPUT_DIR}/aardvark_output/summary.tsv | column -t -s $'\t'
 ```
 
-Then, you can use your own version to run som.py:
-
-```bash
-# Run som.py
-docker run \
-  -v ${INPUT_DIR}:${INPUT_DIR} -v ${OUTPUT_DIR}:${OUTPUT_DIR} \
-  local-happy:latest \
-  /opt/hap.py/bin/som.py \
-  -N ${INPUT_DIR}/high-confidence_sINDEL_sSNV_in_HC_regions_v1.2.1.merged.vcf.gz \
-  ${OUTPUT_DIR}/HCC1395_ds_hybrid_output.vcf.gz \
-  -r ${INPUT_DIR}/GCA_000001405.15_GRCh38_no_alt_analysis_set.chr1.fna \
-  -o ${OUTPUT_DIR}/sompy_output/deepsomatic.chr1.sompy.output \
-  --feature-table generic \
-  -R ${INPUT_DIR}/High-Confidence_Regions_v1.2.bed \
-  -l chr1
-```
-
-The output:
+You should see output similar to the following:
 
 ```
-      type  total.truth  total.query    tp   fp   fn  unk  ambi    recall  recall_lower  recall_upper   recall2  precision  precision_lower  precision_upper   na  ambiguous  fp.region.size   fp.rate
-0   indels          133          131   107   24   26    0     0  0.804511      0.730987      0.864953  0.804511   0.816794         0.744032         0.875742  0.0        0.0       248956422  0.096402
-1     SNVs         3440         3427  3262  165  178    0     0  0.948256      0.940474      0.955284  0.948256   0.951853         0.944301         0.958642  0.0        0.0       248956422  0.662767
-5  records         3573         3558  3369  189  204    0     0  0.942905      0.934936      0.950157  0.942905   0.946880         0.939145         0.953889  0.0        0.0       248956422  0.759169
+compare_label     comparison  region_label  filter  variant_type  truth_total  truth_tp  truth_fn  query_total  query_tp  query_fp  metric_recall       metric_precision    metric_f1           truth_fn_gt  query_fp_gt
+deepsomatic.chr1  GT          ALL           ALL     ALL           3506         3310      196       3490         3310      180       0.944095835710211   0.9484240687679083  0.9462550028587765  0            0
+deepsomatic.chr1  GT          ALL           ALL     Snv           3389         3217      172       3390         3217      173       0.9492475656535851  0.9489675516224189  0.9491075379849535  0            0
+deepsomatic.chr1  GT          ALL           ALL     Insertion     8            4         4         4            4         0         0.5                 1.0                 0.6666666666666666  0            0
+deepsomatic.chr1  GT          ALL           ALL     Deletion      109          89        20        96           89        7         0.8165137614678899  0.9270833333333334  0.8682926829268294  0            0
+deepsomatic.chr1  GT          ALL           ALL     JointIndel    117          93        24        100          93        7         0.7948717948717948  0.93                0.8571428571428572  0            0
 ```
 
 If you have any questions or feedback about this model, you can let us know by
